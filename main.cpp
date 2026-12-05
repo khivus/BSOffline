@@ -10,7 +10,7 @@
 
 namespace {
 constexpr char kTag[] = "OfflineCatalog";
-constexpr char kVersion[] = "1.0.1";
+constexpr char kVersion[] = "1.0.2";
 constexpr int32_t kTimeoutMs = 3000;
 
 // Addresses from bs-cordl 4503.0.0 for the verified ARM64 IL2CPP build.
@@ -20,6 +20,10 @@ constexpr uintptr_t kSetTimeoutMsec = 0x7303a34;
 constexpr uintptr_t kCompleteView = 0x5e71884;
 constexpr uintptr_t kFindChildComponent = 0x6f74a90;
 constexpr uintptr_t kSetText = 0x6db0afc;
+constexpr uintptr_t kTimeSpanFromSeconds = 0x60b5a44;
+constexpr uintptr_t kStartupAgeTimeoutReturn = 0x638d8f0;
+constexpr uintptr_t kInternetReachability = 0x6ef6fe4;
+constexpr int32_t kNotReachable = 0;
 constexpr size_t kContinueButtonOffset = 0x80;
 constexpr size_t kRequiresInteractionOffset = 0xb0;
 constexpr unsigned char kBuildId[] = {
@@ -53,6 +57,8 @@ using CompleteView = void (*)(void*, const MethodInfo*);
 using GetObjectClass = Il2CppClass* (*)(void*);
 using FindChildComponent = void* (*)(void*, ManagedType*, bool, const MethodInfo*);
 using SetText = void (*)(void*, Il2CppString*, const MethodInfo*);
+using TimeSpanFromSeconds = int64_t (*)(double, const MethodInfo*);
+using GetInternetReachability = int32_t (*)(const MethodInfo*);
 
 BeginRequest originalBegin;
 GetUrl getUrl;
@@ -66,6 +72,9 @@ SetText setText;
 Il2CppString* (*newString)(const char*);
 Il2CppClass* healthWarningClass;
 ManagedType* textType;
+TimeSpanFromSeconds originalFromSeconds;
+GetInternetReachability getInternetReachability;
+uintptr_t startupAgeTimeoutReturn;
 
 constexpr bool isOptionalCatalog(std::u16string_view url) {
     const auto end = url.find_first_of(u"?#");
@@ -124,6 +133,26 @@ UnityWebRequestAsyncOperation* beginWithCatalogTimeout(UnityWebRequest* request,
         }
     }
     return originalBegin(request, method);
+}
+
+int64_t timeSpanWithOfflineFallback(double seconds, const MethodInfo* method) {
+    const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    // The managed request still uses its own cancellation and fallback logic.
+    if (caller == startupAgeTimeoutReturn && seconds == 5.0
+        && getInternetReachability(nullptr) == kNotReachable) {
+        __android_log_print(ANDROID_LOG_INFO, kTag, "Using immediate startup fallback with no network connection");
+        return originalFromSeconds(0.0, method);
+    }
+    return originalFromSeconds(seconds, method);
+}
+
+void installOfflineFallback(uintptr_t base) {
+    startupAgeTimeoutReturn = base + kStartupAgeTimeoutReturn;
+    getInternetReachability = reinterpret_cast<GetInternetReachability>(base + kInternetReachability);
+    const auto result = flamingo_install_hook_no_name(reinterpret_cast<void*>(timeSpanWithOfflineFallback),
+        reinterpret_cast<uint32_t*>(base + kTimeSpanFromSeconds), reinterpret_cast<void**>(&originalFromSeconds));
+    __android_log_print(result.result == FLAMINGO_INSTALL_OK ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
+        kTag, "Offline startup fallback hook installed: %d", result.result == FLAMINGO_INSTALL_OK);
 }
 
 void completeWithFeedback(void* view, const MethodInfo* method) {
@@ -199,6 +228,7 @@ extern "C" __attribute__((visibility("default"))) void late_load() {
     stringChars = reinterpret_cast<StringChars>(dlsym(il2cpp, "il2cpp_string_chars"));
     stringLength = reinterpret_cast<StringLength>(dlsym(il2cpp, "il2cpp_string_length"));
     installContinueFeedback(base, il2cpp);
+    installOfflineFallback(base);
     dlclose(il2cpp);
     if (!stringChars || !stringLength) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "IL2CPP string exports unavailable");
