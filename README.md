@@ -4,6 +4,8 @@ BSOffline is a Scotland2 mod for Beat Saber `1.45.3_30054`. It gives each option
 
 The mod checks the exact IL2CPP build ID before loading its hook. It applies the timeout to the catalog JSON and hash requests.
 
+After you press **Continue** on the health and safety screen, the button reads **Loading...** while Beat Saber finishes startup. The game still handles its platform and account checks.
+
 ## Install
 
 Import `OfflineCatalog.qmod` into QuestPatcher or ModsBeforeFriday on an existing Scotland2 installation of Beat Saber `1.45.3_30054`. The QMOD declares Flamingo as a dependency. To disable the mod, uninstall it from the mod manager or remove `libOfflineCatalog.so` from `Modloader/early_mods` before the next launch.
