@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Lauriethefish/QuestPatcher.QMod/refs/heads/main/QuestPatcher.QMod/Resources/qmod.schema.json",
+  "_QPVersion": "0.1.1",
+  "name": "Offline Catalog",
+  "id": "OfflineCatalog",
+  "version": "1.0.0",
+  "author": "Local build",
+  "packageId": "com.beatgames.beatsaber",
+  "packageVersion": "1.45.3_30054",
+  "modloader": "Scotland2",
+  "description": "Applies a three-second timeout to optional catalog requests. Unity handles failures and cached content normally.",
+  "dependencies": [
+    {
+      "id": "flamingo",
+      "version": "^1.2.1",
+      "downloadIfMissing": "https://github.com/QuestPackageManager/Flamingo/releases/download/v1.2.1/flamingo.qmod"
+    }
+  ],
+  "modFiles": ["libOfflineCatalog.so"],
+  "lateModFiles": [],
+  "libraryFiles": [],
+  "fileCopies": [],
+  "copyExtensions": []
+}

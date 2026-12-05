@@ -1,0 +1,147 @@
+#include <android/log.h>
+#include <dlfcn.h>
+#include <link.h>
+
+#include <cstdint>
+#include <cstring>
+#include <string_view>
+
+#include "capi.h"
+
+namespace {
+constexpr char kTag[] = "OfflineCatalog";
+constexpr int32_t kTimeoutMs = 3000;
+
+// Addresses from bs-cordl 4503.0.0 for the verified ARM64 IL2CPP build.
+constexpr uintptr_t kBeginWebRequest = 0x730229c;
+constexpr uintptr_t kGetUrl = 0x7302c68;
+constexpr uintptr_t kSetTimeoutMsec = 0x7303a34;
+constexpr unsigned char kBuildId[] = {
+    0xc4, 0xff, 0xe8, 0xfc, 0x89, 0x9e, 0x8d, 0x02, 0xcb, 0x96,
+    0xef, 0xa9, 0x04, 0xf7, 0xb5, 0x1b, 0xf6, 0xdc, 0x2a, 0xc2
+};
+
+struct ModInfo {
+    const char* id;
+    const char* version;
+    uint64_t versionLong;
+};
+
+struct UnityWebRequest;
+struct UnityWebRequestAsyncOperation;
+struct Il2CppString;
+struct MethodInfo;
+
+using BeginRequest = UnityWebRequestAsyncOperation* (*)(UnityWebRequest*, const MethodInfo*);
+using GetUrl = Il2CppString* (*)(UnityWebRequest*, const MethodInfo*);
+using SetTimeout = int32_t (*)(UnityWebRequest*, int32_t, const MethodInfo*);
+using StringChars = const char16_t* (*)(Il2CppString*);
+using StringLength = int32_t (*)(Il2CppString*);
+
+BeginRequest originalBegin;
+GetUrl getUrl;
+SetTimeout setTimeout;
+StringChars stringChars;
+StringLength stringLength;
+
+constexpr bool isOptionalCatalog(std::u16string_view url) {
+    const auto end = url.find_first_of(u"?#");
+    url = url.substr(0, end);
+    if (url.ends_with(u'/')) url.remove_suffix(1);
+    return url == u"https://www.oculus.com/beat-saber/remote-assets/download/catalog.json"
+        || url == u"https://www.oculus.com/beat-saber/remote-assets/download/catalog.hash";
+}
+static_assert(isOptionalCatalog(u"https://www.oculus.com/beat-saber/remote-assets/download/catalog.json/?key=value"));
+static_assert(isOptionalCatalog(u"https://www.oculus.com/beat-saber/remote-assets/download/catalog.hash"));
+static_assert(!isOptionalCatalog(u"https://www.oculus.com.example/beat-saber/remote-assets/download/catalog.json"));
+static_assert(!isOptionalCatalog(u"https://www.oculus.com/beat-saber/remote-assets/download/catalog.json/extra"));
+static_assert(!isOptionalCatalog(u"https://graph.oculus.com/v1.20/me"));
+
+constexpr size_t alignNote(size_t size) {
+    return (size + 3u) & ~size_t{3};
+}
+
+bool matchesBuild(const dl_phdr_info& info) {
+    for (size_t i = 0; i < info.dlpi_phnum; ++i) {
+        const auto& segment = info.dlpi_phdr[i];
+        if (segment.p_type != PT_NOTE) continue;
+        const auto* notes = reinterpret_cast<const unsigned char*>(info.dlpi_addr + segment.p_vaddr);
+        size_t remaining = segment.p_filesz;
+        while (remaining >= sizeof(ElfW(Nhdr))) {
+            ElfW(Nhdr) note;
+            std::memcpy(&note, notes, sizeof note);
+            notes += sizeof note;
+            remaining -= sizeof note;
+            const size_t nameBytes = alignNote(note.n_namesz);
+            const size_t descriptionBytes = alignNote(note.n_descsz);
+            if (nameBytes > remaining || descriptionBytes > remaining - nameBytes) break;
+            if (note.n_type == NT_GNU_BUILD_ID && note.n_namesz == 4
+                && std::memcmp(notes, "GNU", 4) == 0) {
+                return note.n_descsz == sizeof(kBuildId)
+                    && std::memcmp(notes + nameBytes, kBuildId, sizeof(kBuildId)) == 0;
+            }
+            const size_t bodyBytes = nameBytes + descriptionBytes;
+            notes += bodyBytes;
+            remaining -= bodyBytes;
+        }
+    }
+    return false;
+}
+
+UnityWebRequestAsyncOperation* beginWithCatalogTimeout(UnityWebRequest* request, const MethodInfo* method) {
+    if (request) {
+        Il2CppString* url = getUrl(request, nullptr);
+        if (url && isOptionalCatalog({stringChars(url), static_cast<size_t>(stringLength(url))})) {
+            const auto error = setTimeout(request, kTimeoutMs, nullptr);
+            if (error == 0) {
+                __android_log_print(ANDROID_LOG_INFO, kTag, "Set optional catalog timeout to %d ms", kTimeoutMs);
+            } else {
+                __android_log_print(ANDROID_LOG_WARN, kTag, "Unity rejected optional catalog timeout: %d", error);
+            }
+        }
+    }
+    return originalBegin(request, method);
+}
+}
+
+extern "C" __attribute__((visibility("default"))) void setup(ModInfo* info) {
+    *info = {"OfflineCatalog", "1.0.0", 0};
+}
+
+extern "C" __attribute__((visibility("default"))) void late_load() {
+    uintptr_t base = 0;
+    dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
+        if (!std::string_view(info->dlpi_name).ends_with("/libil2cpp.so")) return 0;
+        if (matchesBuild(*info)) *static_cast<uintptr_t*>(data) = info->dlpi_addr;
+        return 1;
+    }, &base);
+    if (!base) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "Unsupported IL2CPP build");
+        return;
+    }
+
+    getUrl = reinterpret_cast<GetUrl>(base + kGetUrl);
+    setTimeout = reinterpret_cast<SetTimeout>(base + kSetTimeoutMsec);
+    void* il2cpp = dlopen("libil2cpp.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!il2cpp) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "Could not access IL2CPP exports");
+        return;
+    }
+    stringChars = reinterpret_cast<StringChars>(dlsym(il2cpp, "il2cpp_string_chars"));
+    stringLength = reinterpret_cast<StringLength>(dlsym(il2cpp, "il2cpp_string_length"));
+    dlclose(il2cpp);
+    if (!stringChars || !stringLength) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "IL2CPP string exports unavailable");
+        return;
+    }
+
+    auto result = flamingo_install_hook_no_name(reinterpret_cast<void*>(beginWithCatalogTimeout),
+        reinterpret_cast<uint32_t*>(base + kBeginWebRequest), reinterpret_cast<void**>(&originalBegin));
+    if (result.result == FLAMINGO_INSTALL_OK) {
+        __android_log_print(ANDROID_LOG_INFO, kTag, "Installed optional catalog timeout for Beat Saber 1.45.3_30054");
+        return;
+    }
+    char error[192]{};
+    flamingo_format_error(result.value.data, error, sizeof error);
+    __android_log_print(ANDROID_LOG_WARN, kTag, "Hook installation failed: %s", error);
+}

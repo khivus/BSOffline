@@ -1,0 +1,11 @@
+# Build outputs
+*.so
+*.qmod
+/build/
+
+# Local device diagnostics and IDE files
+*.log
+launch*.txt
+/.vs/
+/.vscode/
+/.idea/
