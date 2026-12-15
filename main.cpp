@@ -10,21 +10,18 @@
 
 namespace {
 constexpr char kTag[] = "OfflineCatalog";
-constexpr char kVersion[] = "1.0.2";
+constexpr char kVersion[] = "1.0.3";
 constexpr int32_t kTimeoutMs = 3000;
 
 // Addresses from bs-cordl 4503.0.0 for the verified ARM64 IL2CPP build.
 constexpr uintptr_t kBeginWebRequest = 0x730229c;
 constexpr uintptr_t kGetUrl = 0x7302c68;
 constexpr uintptr_t kSetTimeoutMsec = 0x7303a34;
-constexpr uintptr_t kCompleteView = 0x5e71884;
-constexpr uintptr_t kFindChildComponent = 0x6f74a90;
-constexpr uintptr_t kSetText = 0x6db0afc;
+constexpr uintptr_t kHealthWarningDidActivate = 0x5e73ddc;
 constexpr uintptr_t kTimeSpanFromSeconds = 0x60b5a44;
 constexpr uintptr_t kStartupAgeTimeoutReturn = 0x638d8f0;
 constexpr uintptr_t kInternetReachability = 0x6ef6fe4;
 constexpr int32_t kNotReachable = 0;
-constexpr size_t kContinueButtonOffset = 0x80;
 constexpr size_t kRequiresInteractionOffset = 0xb0;
 constexpr unsigned char kBuildId[] = {
     0xc4, 0xff, 0xe8, 0xfc, 0x89, 0x9e, 0x8d, 0x02, 0xcb, 0x96,
@@ -41,22 +38,14 @@ struct UnityWebRequest;
 struct UnityWebRequestAsyncOperation;
 struct Il2CppString;
 struct MethodInfo;
-struct Il2CppClass;
-struct Il2CppDomain;
-struct Il2CppAssembly;
-struct Il2CppImage;
-struct Il2CppType;
-struct ManagedType;
+struct HealthWarningViewController;
 
 using BeginRequest = UnityWebRequestAsyncOperation* (*)(UnityWebRequest*, const MethodInfo*);
 using GetUrl = Il2CppString* (*)(UnityWebRequest*, const MethodInfo*);
 using SetTimeout = int32_t (*)(UnityWebRequest*, int32_t, const MethodInfo*);
 using StringChars = const char16_t* (*)(Il2CppString*);
 using StringLength = int32_t (*)(Il2CppString*);
-using CompleteView = void (*)(void*, const MethodInfo*);
-using GetObjectClass = Il2CppClass* (*)(void*);
-using FindChildComponent = void* (*)(void*, ManagedType*, bool, const MethodInfo*);
-using SetText = void (*)(void*, Il2CppString*, const MethodInfo*);
+using HealthWarningDidActivate = void (*)(HealthWarningViewController*, bool, bool, bool, const MethodInfo*);
 using TimeSpanFromSeconds = int64_t (*)(double, const MethodInfo*);
 using GetInternetReachability = int32_t (*)(const MethodInfo*);
 
@@ -65,13 +54,7 @@ GetUrl getUrl;
 SetTimeout setTimeout;
 StringChars stringChars;
 StringLength stringLength;
-CompleteView originalComplete;
-GetObjectClass getObjectClass;
-FindChildComponent findChildComponent;
-SetText setText;
-Il2CppString* (*newString)(const char*);
-Il2CppClass* healthWarningClass;
-ManagedType* textType;
+HealthWarningDidActivate originalHealthWarningDidActivate;
 TimeSpanFromSeconds originalFromSeconds;
 GetInternetReachability getInternetReachability;
 uintptr_t startupAgeTimeoutReturn;
@@ -155,50 +138,22 @@ void installOfflineFallback(uintptr_t base) {
         kTag, "Offline startup fallback hook installed: %d", result.result == FLAMINGO_INSTALL_OK);
 }
 
-void completeWithFeedback(void* view, const MethodInfo* method) {
-    if (view && getObjectClass(view) == healthWarningClass) {
-        const auto* fields = static_cast<const unsigned char*>(view);
-        void* button;
-        std::memcpy(&button, fields + kContinueButtonOffset, sizeof button);
-        if (fields[kRequiresInteractionOffset] && button) {
-            if (void* label = findChildComponent(button, textType, true, nullptr)) {
-                setText(label, newString("Loading..."), nullptr);
-                __android_log_print(ANDROID_LOG_INFO, kTag, "Acknowledged health warning Continue");
-            }
-        }
+void activateWithAutomaticDismissal(HealthWarningViewController* view, bool firstActivation,
+                                    bool addedToHierarchy, bool screenSystemEnabling, const MethodInfo* method) {
+    auto* fields = reinterpret_cast<unsigned char*>(view);
+    if (fields[kRequiresInteractionOffset]) {
+        // The original activation starts the game's timed dismissal when no interaction is required.
+        fields[kRequiresInteractionOffset] = 0;
+        __android_log_print(ANDROID_LOG_INFO, kTag, "Automatically dismissing the health warning");
     }
-    originalComplete(view, method);
+    originalHealthWarningDidActivate(view, firstActivation, addedToHierarchy, screenSystemEnabling, method);
 }
 
-void installContinueFeedback(uintptr_t base, void* il2cpp) {
-    const auto getDomain = reinterpret_cast<Il2CppDomain* (*)()>(dlsym(il2cpp, "il2cpp_domain_get"));
-    const auto getAssemblies = reinterpret_cast<const Il2CppAssembly** (*)(const Il2CppDomain*, size_t*)>(dlsym(il2cpp, "il2cpp_domain_get_assemblies"));
-    const auto getImage = reinterpret_cast<const Il2CppImage* (*)(const Il2CppAssembly*)>(dlsym(il2cpp, "il2cpp_assembly_get_image"));
-    const auto findClass = reinterpret_cast<Il2CppClass* (*)(const Il2CppImage*, const char*, const char*)>(dlsym(il2cpp, "il2cpp_class_from_name"));
-    const auto getType = reinterpret_cast<const Il2CppType* (*)(Il2CppClass*)>(dlsym(il2cpp, "il2cpp_class_get_type"));
-    const auto getTypeObject = reinterpret_cast<ManagedType* (*)(const Il2CppType*)>(dlsym(il2cpp, "il2cpp_type_get_object"));
-    getObjectClass = reinterpret_cast<GetObjectClass>(dlsym(il2cpp, "il2cpp_object_get_class"));
-    newString = reinterpret_cast<decltype(newString)>(dlsym(il2cpp, "il2cpp_string_new"));
-    if (!getDomain || !getAssemblies || !getImage || !findClass || !getType || !getTypeObject || !getObjectClass || !newString) return;
-
-    size_t count = 0;
-    const auto* assemblies = getAssemblies(getDomain(), &count);
-    Il2CppClass* labelClass = nullptr;
-    for (size_t i = 0; i < count && (!healthWarningClass || !labelClass); ++i) {
-        const auto* image = getImage(assemblies[i]);
-        if (!healthWarningClass) healthWarningClass = findClass(image, "", "HealthWarningViewController");
-        if (!labelClass) labelClass = findClass(image, "TMPro", "TMP_Text");
-    }
-    if (!healthWarningClass || !labelClass) return;
-
-    textType = getTypeObject(getType(labelClass));
-    if (!textType) return;
-    findChildComponent = reinterpret_cast<FindChildComponent>(base + kFindChildComponent);
-    setText = reinterpret_cast<SetText>(base + kSetText);
-    const auto result = flamingo_install_hook_no_name(reinterpret_cast<void*>(completeWithFeedback),
-        reinterpret_cast<uint32_t*>(base + kCompleteView), reinterpret_cast<void**>(&originalComplete));
+void installAutomaticDismissal(uintptr_t base) {
+    const auto result = flamingo_install_hook_no_name(reinterpret_cast<void*>(activateWithAutomaticDismissal),
+        reinterpret_cast<uint32_t*>(base + kHealthWarningDidActivate), reinterpret_cast<void**>(&originalHealthWarningDidActivate));
     __android_log_print(result.result == FLAMINGO_INSTALL_OK ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
-        kTag, "Continue feedback hook installed: %d", result.result == FLAMINGO_INSTALL_OK);
+        kTag, "Automatic health warning dismissal hook installed: %d", result.result == FLAMINGO_INSTALL_OK);
 }
 }
 
@@ -227,7 +182,7 @@ extern "C" __attribute__((visibility("default"))) void late_load() {
     }
     stringChars = reinterpret_cast<StringChars>(dlsym(il2cpp, "il2cpp_string_chars"));
     stringLength = reinterpret_cast<StringLength>(dlsym(il2cpp, "il2cpp_string_length"));
-    installContinueFeedback(base, il2cpp);
+    installAutomaticDismissal(base);
     installOfflineFallback(base);
     dlclose(il2cpp);
     if (!stringChars || !stringLength) {

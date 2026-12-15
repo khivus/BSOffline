@@ -4,7 +4,7 @@ BSOffline is a Scotland2 mod for Beat Saber `1.45.3_30054`. It gives each option
 
 The mod checks the exact IL2CPP build ID before loading its hook. It applies the timeout to the catalog JSON and hash requests.
 
-After you press **Continue** on the health and safety screen, the button reads **Loading...** while Beat Saber finishes startup. The game still handles its platform and account checks.
+The startup health and safety screen dismisses automatically using the game's built-in timer. Beat Saber then continues through its usual platform and account checks.
 
 When the headset reports no network connection, the startup age-category request uses the game's existing timeout fallback immediately. Connected launches keep the stock timeout, including on Wi-Fi that cannot reach Meta.
 
