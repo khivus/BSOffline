@@ -1,12 +1,12 @@
 # BSOffline
 
-BSOffline is a Scotland2 mod for Beat Saber `1.45.3_30054`. It gives each optional remote catalog request three seconds to complete. Unity still handles retries, TLS validation, and cached content. A retry or redirect can extend the total wait.
+BSOffline is a Scotland2 mod for Beat Saber `1.45.3_30054`. It gives each optional remote catalog request 250 ms to complete. Unity still handles retries, TLS validation, and cached content. A retry or redirect can extend the total wait.
 
 The mod checks the exact IL2CPP build ID before loading its hook. It applies the timeout to the catalog JSON and hash requests.
 
-The startup health and safety screen dismisses automatically using the game's built-in timer. Beat Saber then continues through its usual platform and account checks.
+The startup health and safety screen dismisses automatically using the game's built-in dismissal path with a zero-second timer.
 
-When the headset reports no network connection, the startup age-category request uses the game's existing timeout fallback immediately. Connected launches keep the stock timeout, including on Wi-Fi that cannot reach Meta.
+The startup age-category request uses the game's existing timeout fallback immediately if the request is pending. This applies even when the headset is connected to Wi-Fi without internet access. Other `TimeSpan.FromSeconds` callers keep their original durations.
 
 ## Install
 

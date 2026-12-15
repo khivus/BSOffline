@@ -10,8 +10,8 @@
 
 namespace {
 constexpr char kTag[] = "OfflineCatalog";
-constexpr char kVersion[] = "1.0.3";
-constexpr int32_t kTimeoutMs = 3000;
+constexpr char kVersion[] = "1.0.4";
+constexpr int32_t kCatalogTimeoutMs = 250;
 
 // Addresses from bs-cordl 4503.0.0 for the verified ARM64 IL2CPP build.
 constexpr uintptr_t kBeginWebRequest = 0x730229c;
@@ -20,8 +20,7 @@ constexpr uintptr_t kSetTimeoutMsec = 0x7303a34;
 constexpr uintptr_t kHealthWarningDidActivate = 0x5e73ddc;
 constexpr uintptr_t kTimeSpanFromSeconds = 0x60b5a44;
 constexpr uintptr_t kStartupAgeTimeoutReturn = 0x638d8f0;
-constexpr uintptr_t kInternetReachability = 0x6ef6fe4;
-constexpr int32_t kNotReachable = 0;
+constexpr size_t kHealthWarningDurationOffset = 0x90;
 constexpr size_t kRequiresInteractionOffset = 0xb0;
 constexpr unsigned char kBuildId[] = {
     0xc4, 0xff, 0xe8, 0xfc, 0x89, 0x9e, 0x8d, 0x02, 0xcb, 0x96,
@@ -47,7 +46,6 @@ using StringChars = const char16_t* (*)(Il2CppString*);
 using StringLength = int32_t (*)(Il2CppString*);
 using HealthWarningDidActivate = void (*)(HealthWarningViewController*, bool, bool, bool, const MethodInfo*);
 using TimeSpanFromSeconds = int64_t (*)(double, const MethodInfo*);
-using GetInternetReachability = int32_t (*)(const MethodInfo*);
 
 BeginRequest originalBegin;
 GetUrl getUrl;
@@ -56,7 +54,6 @@ StringChars stringChars;
 StringLength stringLength;
 HealthWarningDidActivate originalHealthWarningDidActivate;
 TimeSpanFromSeconds originalFromSeconds;
-GetInternetReachability getInternetReachability;
 uintptr_t startupAgeTimeoutReturn;
 
 constexpr bool isOptionalCatalog(std::u16string_view url) {
@@ -107,9 +104,9 @@ UnityWebRequestAsyncOperation* beginWithCatalogTimeout(UnityWebRequest* request,
     if (request) {
         Il2CppString* url = getUrl(request, nullptr);
         if (url && isOptionalCatalog({stringChars(url), static_cast<size_t>(stringLength(url))})) {
-            const auto error = setTimeout(request, kTimeoutMs, nullptr);
+            const auto error = setTimeout(request, kCatalogTimeoutMs, nullptr);
             if (error == 0) {
-                __android_log_print(ANDROID_LOG_INFO, kTag, "Set optional catalog timeout to %d ms", kTimeoutMs);
+                __android_log_print(ANDROID_LOG_INFO, kTag, "Set optional catalog timeout to %d ms", kCatalogTimeoutMs);
             } else {
                 __android_log_print(ANDROID_LOG_WARN, kTag, "Unity rejected optional catalog timeout: %d", error);
             }
@@ -118,24 +115,22 @@ UnityWebRequestAsyncOperation* beginWithCatalogTimeout(UnityWebRequest* request,
     return originalBegin(request, method);
 }
 
-int64_t timeSpanWithOfflineFallback(double seconds, const MethodInfo* method) {
+int64_t timeSpanWithStartupFallback(double seconds, const MethodInfo* method) {
     const auto caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
-    // The managed request still uses its own cancellation and fallback logic.
-    if (caller == startupAgeTimeoutReturn && seconds == 5.0
-        && getInternetReachability(nullptr) == kNotReachable) {
-        __android_log_print(ANDROID_LOG_INFO, kTag, "Using immediate startup fallback with no network connection");
+    // Restrict the immediate timeout to the startup age-category request.
+    if (caller == startupAgeTimeoutReturn && seconds == 5.0) {
+        __android_log_print(ANDROID_LOG_INFO, kTag, "Using immediate age-category startup fallback");
         return originalFromSeconds(0.0, method);
     }
     return originalFromSeconds(seconds, method);
 }
 
-void installOfflineFallback(uintptr_t base) {
+void installStartupFallback(uintptr_t base) {
     startupAgeTimeoutReturn = base + kStartupAgeTimeoutReturn;
-    getInternetReachability = reinterpret_cast<GetInternetReachability>(base + kInternetReachability);
-    const auto result = flamingo_install_hook_no_name(reinterpret_cast<void*>(timeSpanWithOfflineFallback),
+    const auto result = flamingo_install_hook_no_name(reinterpret_cast<void*>(timeSpanWithStartupFallback),
         reinterpret_cast<uint32_t*>(base + kTimeSpanFromSeconds), reinterpret_cast<void**>(&originalFromSeconds));
     __android_log_print(result.result == FLAMINGO_INSTALL_OK ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
-        kTag, "Offline startup fallback hook installed: %d", result.result == FLAMINGO_INSTALL_OK);
+        kTag, "Age-category startup fallback hook installed: %d", result.result == FLAMINGO_INSTALL_OK);
 }
 
 void activateWithAutomaticDismissal(HealthWarningViewController* view, bool firstActivation,
@@ -144,6 +139,8 @@ void activateWithAutomaticDismissal(HealthWarningViewController* view, bool firs
     if (fields[kRequiresInteractionOffset]) {
         // The original activation starts the game's timed dismissal when no interaction is required.
         fields[kRequiresInteractionOffset] = 0;
+        const float duration = 0.0f;
+        std::memcpy(fields + kHealthWarningDurationOffset, &duration, sizeof duration);
         __android_log_print(ANDROID_LOG_INFO, kTag, "Automatically dismissing the health warning");
     }
     originalHealthWarningDidActivate(view, firstActivation, addedToHierarchy, screenSystemEnabling, method);
@@ -183,7 +180,7 @@ extern "C" __attribute__((visibility("default"))) void late_load() {
     stringChars = reinterpret_cast<StringChars>(dlsym(il2cpp, "il2cpp_string_chars"));
     stringLength = reinterpret_cast<StringLength>(dlsym(il2cpp, "il2cpp_string_length"));
     installAutomaticDismissal(base);
-    installOfflineFallback(base);
+    installStartupFallback(base);
     dlclose(il2cpp);
     if (!stringChars || !stringLength) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "IL2CPP string exports unavailable");
